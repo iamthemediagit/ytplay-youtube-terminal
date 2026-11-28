@@ -1,258 +1,871 @@
 #!/bin/bash
-# ytplay - Interactive YouTube search with fzf selection + mpv playback
-# Version: 2.4 - Terminal Guru Edition
-# Usage: ytplay "search query" [max_results] [--today|--week|--month|--year]
+# ytplay - Persistent YouTube TUI: fzf interface + mpv playback + yt-dlp search
+# Version: 3.0 - Terminal Guru Edition
+# Usage: ytplay ["search query"] [max_results] [--today|--week|--month|--year]
 
-set -e
+VERSION="3.0"
 
-# Show help
-if [[ "$1" == "-h" ]] || [[ "$1" == "--help" ]]; then
+case "$0" in
+    /*) SELF="$0" ;;
+    *)  SELF="$PWD/$0" ;;
+esac
+Y=$(printf '%q' "$SELF")
+
+SUCCESS='\033[1;32m'
+ERROR='\033[1;31m'
+INFO='\033[1;36m'
+DIM='\033[0;90m'
+BOLD='\033[1;37m'
+NC='\033[0m'
+
+PROMPT_LIST='Filter ▶ '
+PROMPT_SEARCH='YouTube ▶ '
+NAV_KEYS="space,n,p,x,a,v,t,h,s,/,f,?,q"
+REFRESH_CHROME="transform-footer($Y _footer)+transform-list-label($Y _label)"
+SEARCH_MODE_ACTIONS="unbind($NAV_KEYS)+show-input+disable-search+clear-query+change-prompt($PROMPT_SEARCH)+$REFRESH_CHROME"
+FILTER_MODE_ACTIONS="unbind($NAV_KEYS)+show-input+enable-search+change-prompt($PROMPT_LIST)+$REFRESH_CHROME"
+NAV_MODE_ACTIONS="hide-input+enable-search+rebind($NAV_KEYS)+$REFRESH_CHROME"
+PROBE_PNG='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+TERMINAL_FORMAT='--ytdl-format=bestvideo[height<=?720]+bestaudio/best'
+
+JQ_DEFS='
+    def clean: gsub("[\\t\\n\\r]"; " ") | gsub("^ +| +$"; "");
+    def rpad(n): if length >= n then .[0:n] else . + (" " * (n - length)) end;
+    def lpad(n): if length >= n then . else (" " * (n - length)) + . end;
+    def fit(n): if length > n then .[0:n - 1] + "…" else rpad(n) end;
+    def fmt_duration:
+        if (type == "number") and (. > 0) then
+            (floor) as $d
+            | ($d / 3600 | floor) as $h
+            | (($d % 3600) / 60 | floor) as $m
+            | if $h > 0
+              then "\($h)h\(if $m < 10 then "0" else "" end)\($m)m"
+              else "\($m)min"
+              end
+        else "N/A" end;
+    def fmt_views:
+        if type == "number" then
+            if . > 1000000 then "\((. / 100000 | floor) / 10)M"
+            elif . > 1000 then "\(. / 1000 | floor)K"
+            else tostring end
+        else "N/A" end;
+    def length_label: if .live_status == "is_live" then "LIVE" else (.duration | fmt_duration) end;
+'
+
+show_help() {
     cat << EOF
 ┌─────────────────────────────────────────┐
-│ ytplay - YouTube Terminal Player v2.3 │
+│ ytplay - YouTube Terminal Player v$VERSION │
 └─────────────────────────────────────────┘
 
 Usage:
-  ytplay <query> [max_results] [filter]
+  ytplay [query] [max_results] [filter]
 
 Arguments:
-  query         Search query (required)
-  max_results   Number of results (default: 20)
+  query         Search query (optional, you can search from inside the app)
+  max_results   Number of results per search (default: 20)
 
-Playback Modes:
-  [1] Audio only (default)
-  [2] Video (window)
-  [3] Video (terminal) - true-color rendering
-
-Temporal Filters:
+Temporal Filters (any position, or f inside the app):
   --today       Videos from today
-  --week        Videos from last 7 days
-  --month       Videos from last 30 days
-  --year        Videos from last year
+  --week        Videos from this week
+  --month       Videos from this month
+  --year        Videos from this year
+
+Keys:
+$(keys_help)
+
+Environment:
+  YTPLAY_HD_SCALE   HD picture size in % of the terminal (default: 100)
+  YTPLAY_THUMBS     1 to force thumbnails, 0 to disable them (default: auto-detect)
+  YTPLAY_MPV_OPTS   Extra options passed to every mpv instance
 
 Examples:
+  ytplay
   ytplay "thinkerview" 10
-  ytplay "documentaire" 10 --week
-  ytplay "rick astley" 5 --month
-  ytplay "demo" 5  # Then choose mode 3 for terminal video
+  ytplay "documentaire" --week
 
 EOF
-    exit 0
-fi
+}
 
-QUERY="${1:-documentary}"
-MAX_RESULTS="${2:-20}"
+keys_help() {
+    cat << EOF
+  Enter    Play now (replaces the queue)
+  a        Add to the queue (keeps playing)
+  Tab      Tick several, then Enter or a
+  Space    Pause / resume
+  n  p     Next / previous track
+  ←  →     Seek -/+ 10s
+  x        Stop audio
 
-# Parse temporal filter option
-DATE_FILTER=""
-FILTER_LABEL="all time"
-if [[ "$3" == "--today" ]]; then
-    DATE_FILTER="--dateafter today"
-    FILTER_LABEL="today"
-elif [[ "$3" == "--week" ]]; then
-    DATE_FILTER="--dateafter today-1week"
-    FILTER_LABEL="last 7 days"
-elif [[ "$3" == "--month" ]]; then
-    DATE_FILTER="--dateafter today-1month"
-    FILTER_LABEL="last 30 days"
-elif [[ "$3" == "--year" ]]; then
-    DATE_FILTER="--dateafter today-1year"
-    FILTER_LABEL="last year"
-fi
+  v        Video in a window
+  t        Video in the terminal
+  h        Terminal video, HD (Kitty)
+
+  s        New YouTube search
+  /        Filter the list
+  f        Cycle the upload period
+  Esc      Clear filter and ticks
+
+  ?        This help
+  q        Quit
+EOF
+}
+
+state_get() {
+    cat "$YTPLAY_STATE/$1" 2>/dev/null
+}
+
+state_set() {
+    printf '%s' "$2" > "$YTPLAY_STATE/$1"
+}
+
+notify() {
+    printf '%s\t%s\n' "$(date +%s)" "$1" > "$YTPLAY_STATE/msg"
+}
+
+filter_sp() {
+    case "$1" in
+        today) echo "EgQIAhAB" ;;
+        week)  echo "EgQIAxAB" ;;
+        month) echo "EgQIBBAB" ;;
+        year)  echo "EgQIBRAB" ;;
+    esac
+}
+
+filter_label() {
+    case "$1" in
+        today) echo "today" ;;
+        week)  echo "this week" ;;
+        month) echo "this month" ;;
+        year)  echo "this year" ;;
+        *)     echo "all time" ;;
+    esac
+}
+
+valid_ids() {
+    local id
+    for id in "$@"; do
+        if [[ "$id" =~ ^[A-Za-z0-9_-]{11}$ ]]; then
+            printf '%s\n' "$id"
+        fi
+    done
+}
 
 # ═════════════════════════════════════════════════════════════════════
-# Terminal Guru Design - Color Definitions
+# Search and display
 # ═════════════════════════════════════════════════════════════════════
 
-SUCCESS='\033[1;32m'   # Bright Green
-ERROR='\033[1;31m'     # Bright Red
-INFO='\033[1;36m'      # Bright Cyan
-NOTICE='\033[1;35m'    # Bright Magenta
-DIM='\033[0;90m'       # Gray
-BOLD='\033[1;37m'      # White
-NC='\033[0m'           # Reset
+cmd_search() {
+    local query filter sp target width status=0 count
+    query=$(state_get query)
+    filter=$(state_get filter)
+    : > "$YTPLAY_STATE/meta"
+    [ -n "$query" ] || return 0
 
-# Check dependencies
-for cmd in yt-dlp fzf jq mpv; do
-    if ! command -v $cmd &> /dev/null; then
-        echo -e "${ERROR}[✗]${NC} Error: $cmd is not installed"
+    sp=$(filter_sp "$filter")
+    if [ -n "$sp" ]; then
+        target="https://www.youtube.com/results?search_query=$(jq -rn --arg q "$query" '$q | @uri')&sp=${sp}"
+    else
+        target="ytsearch${YTPLAY_MAX}:${query}"
+    fi
+
+    yt-dlp --dump-json --flat-playlist --skip-download --playlist-end "$YTPLAY_MAX" "$target" \
+        > "$YTPLAY_STATE/results.tmp" 2>/dev/null || status=$?
+    mv "$YTPLAY_STATE/results.tmp" "$YTPLAY_STATE/results.jsonl"
+
+    width=$(( ${FZF_COLUMNS:-120} * 58 / 100 - 46 ))
+    [ "$width" -lt 30 ] && width=30
+
+    jq -r --argjson w "$width" "$JQ_DEFS"'
+        select(.id != null and .ie_key == "Youtube")
+        | ((.title // "Untitled") | clean) as $title
+        | [
+            (($title | fit($w))
+                + "  \u001b[90m" + (length_label | lpad(7))
+                + "  " + (.view_count | fmt_views | lpad(6))
+                + "  " + ((.uploader // .channel // "Unknown") | clean | fit(22))
+                + "\u001b[0m"),
+            .id,
+            $title
+          ]
+        | join("\t")
+    ' "$YTPLAY_STATE/results.jsonl" > "$YTPLAY_STATE/list.tmp" 2>/dev/null
+
+    count=$(wc -l < "$YTPLAY_STATE/list.tmp" | tr -d ' ')
+    printf '%s\t%s\n' "$count" "$status" > "$YTPLAY_STATE/meta"
+    fetch_thumbs $(cut -f2 "$YTPLAY_STATE/list.tmp") > /dev/null 2>&1 &
+    cat "$YTPLAY_STATE/list.tmp"
+}
+
+cmd_header() {
+    local query label count status
+    query=$(state_get query)
+    label=$(filter_label "$(state_get filter)")
+    if [ -z "$query" ]; then
+        echo "Type a search and press Enter"
+        return
+    fi
+    if [ "$1" = "loading" ]; then
+        echo "Searching \"$query\" · $label …"
+        return
+    fi
+    IFS=$'\t' read -r count status < "$YTPLAY_STATE/meta"
+    if [ "${count:-0}" -eq 0 ] && [ "${status:-0}" -ne 0 ]; then
+        echo "yt-dlp failed (exit $status) - try: brew upgrade yt-dlp"
+    elif [ "${count:-0}" -eq 0 ]; then
+        echo "No results for \"$query\" · $label"
+    else
+        echo "\"$query\" · $label · $count results"
+    fi
+}
+
+fetch_thumbs() {
+    local dir="$YTPLAY_STATE/thumbs" tmp id file pixels=240 args=()
+
+    [ "$YTPLAY_THUMBS" = "1" ] || return 0
+    while IFS= read -r id; do
+        [ -s "$dir/$id.png" ] && continue
+        args+=("https://i.ytimg.com/vi/$id/mqdefault.jpg" -o "$id.jpg")
+    done < <(valid_ids "$@")
+    [ "${#args[@]}" -gt 0 ] || return 0
+    [ "$YTPLAY_THUMB_FILE" = "1" ] && pixels=320
+
+    tmp=$(mktemp -d "$dir/tmp.XXXXXX") || return 1
+    curl -fsL -Z --max-time 8 --output-dir "$tmp" "${args[@]}" 2>/dev/null
+    sips -Z "$pixels" -s format png "$tmp"/*.jpg --out "$tmp" > /dev/null 2>&1
+    for file in "$tmp"/*.png; do
+        [ -s "$file" ] && mv "$file" "$dir/"
+    done
+    rm -rf "$tmp"
+}
+
+show_thumbnail() {
+    local id="$1" cols="${FZF_PREVIEW_COLUMNS:-0}" lines="${FZF_PREVIEW_LINES:-0}"
+    local png="$YTPLAY_STATE/thumbs/$id.png"
+    local rows max_rows place i
+
+    [ "$YTPLAY_THUMBS" = "1" ] || return 1
+    [ "$cols" -ge 20 ] || return 1
+
+    [ -s "$png" ] || fetch_thumbs "$id"
+    [ -s "$png" ] || return 1
+
+    rows=$(( cols * 9 / 32 ))
+    max_rows=$(( lines - 9 ))
+    if [ "$rows" -gt "$max_rows" ]; then
+        rows=$max_rows
+        cols=$(( rows * 32 / 9 ))
+    fi
+    [ "$rows" -ge 3 ] || return 1
+
+    place="a=T,f=100,q=2,C=1,c=$cols,r=$rows"
+    if [ "$YTPLAY_THUMB_FILE" = "1" ]; then
+        printf '\033_G%s,t=f;%s\033\\' "$place" "$(printf '%s' "$png" | base64 | tr -d '\n')"
+    else
+        base64 < "$png" | tr -d '\n' | fold -w 4096 | awk -v head="$place," '
+            NR > 1 { printf "\033_G%sm=1;%s\033\\", head, prev; head = "" }
+            { prev = $0 }
+            END { if (NR) printf "\033_G%sm=0;%s\033\\", head, prev }
+        '
+    fi
+    for (( i = 0; i < rows; i++ )); do
+        echo
+    done
+}
+
+cmd_preview() {
+    local id="$1"
+    if ! [[ "$id" =~ ^[A-Za-z0-9_-]{11}$ ]]; then
+        cmd_help
+        return
+    fi
+    clear_images
+    show_thumbnail "$id"
+    jq -r --arg id "$id" "$JQ_DEFS"'
+        select(.id == $id)
+        | "\u001b[1m\((.title // "Untitled") | clean)\u001b[0m",
+          "\u001b[36m\(.uploader // .channel // "Unknown")\u001b[0m",
+          "\u001b[90m\(length_label) · \(.view_count | fmt_views) views\u001b[0m",
+          "",
+          (.description // "" | if . == "" then empty else ., "" end),
+          "\u001b[90mhttps://youtu.be/\(.id)\u001b[0m"
+    ' "$YTPLAY_STATE/results.jsonl" 2>/dev/null | head -40
+}
+
+cmd_help() {
+    clear_images
+    printf '\033[1mytplay %s\033[0m\n\n' "$VERSION"
+    keys_help | awk -v width="${FZF_PREVIEW_COLUMNS:-80}" '
+        BEGIN { wide = length("←") - 1 }
+        function extra(text) { return wide * gsub(/←|→/, "&", text) }
+        length($0) - extra($0) <= width { print; next }
+        {
+            line = substr($0, 1, 11 + extra($0))
+            count = split(substr($0, 12 + extra($0)), words, " ")
+            for (i = 1; i <= count; i++) {
+                if (i > 1 && length(line) - extra(line) + 1 + length(words[i]) > width) {
+                    print line
+                    line = sprintf("%11s", "") words[i]
+                } else {
+                    line = line (i > 1 ? " " : "") words[i]
+                }
+            }
+            print line
+        }
+    '
+}
+
+format_time() {
+    local t="${1:-0}"
+    if [ "$t" -ge 3600 ]; then
+        printf '%d:%02d:%02d' $(( t / 3600 )) $(( t % 3600 / 60 )) $(( t % 60 ))
+    else
+        printf '%d:%02d' $(( t / 60 )) $(( t % 60 ))
+    fi
+}
+
+cmd_footer() {
+    local state title pos dur idx count icon line msg_time msg now tail="" room width
+    width=$(( ${FZF_COLUMNS:-140} * 58 / 100 - 6 ))
+    [ "$width" -lt 24 ] && width=24
+    if mpv_alive && [ -s "$YTPLAY_STATE/now" ]; then
+        IFS=$'\t' read -r state title pos dur idx count < "$YTPLAY_STATE/now"
+    fi
+    case "$state" in
+        play)  icon="▶" ;;
+        pause) icon="⏸" ;;
+        *)     icon="" ;;
+    esac
+    if [ -z "$icon" ]; then
+        line="■ Nothing playing"
+    else
+        case "$title" in
+            "watch?v="*)
+                title=$(jq -r --arg id "${title#watch?v=}" 'select(.id == $id) | .title // empty' \
+                    "$YTPLAY_STATE/results.jsonl" 2>/dev/null | head -1)
+                title="Loading… ${title}"
+                ;;
+            "") title="Loading…" ;;
+        esac
+        tail="  $(format_time "$pos") / $(format_time "$dur")  [$idx/$count]"
+    fi
+    if [ -s "$YTPLAY_STATE/msg" ]; then
+        IFS=$'\t' read -r msg_time msg < "$YTPLAY_STATE/msg"
+        now=$(date +%s)
+        if [ $(( now - ${msg_time:-0} )) -lt 4 ]; then
+            tail="$tail  ·  $msg"
+        fi
+    fi
+    if [ -n "$icon" ]; then
+        room=$(( width - ${#tail} - 2 ))
+        [ "$room" -lt 8 ] && room=8
+        [ "${#title}" -gt "$room" ] && title="${title:0:$(( room - 1 ))}…"
+        line="$icon $title"
+    fi
+    echo "$line$tail"
+    case "$FZF_INPUT_STATE" in
+        disabled) echo "⏎ search YouTube · esc cancel" ;;
+        enabled)  echo "⏎ keep filter · esc clear" ;;
+        *)
+            if [ "$width" -ge 77 ]; then
+                echo "⏎ play · space pause · s search · t video · ? help · q quit"
+                echo "tab select · a add to queue · n/p next/prev · ←/→ seek · / filter · f period"
+            else
+                wrap_keys "$width" "⏎ play" "space pause" "s search" "t video" "? help" "q quit" \
+                    "tab select" "a queue" "n/p next/prev" "←/→ seek" "/ filter" "f period"
+            fi
+            ;;
+    esac
+}
+
+wrap_keys() {
+    local width="$1" row="" rows=0 item
+    shift
+    for item in "$@"; do
+        if [ -z "$row" ]; then
+            row="$item"
+        elif [ $(( ${#row} + ${#item} + 3 )) -le "$width" ]; then
+            row="$row · $item"
+        else
+            echo "$row"
+            rows=$(( rows + 1 ))
+            [ "$rows" -ge 3 ] && return
+            row="$item"
+        fi
+    done
+    echo "$row"
+}
+
+# ═════════════════════════════════════════════════════════════════════
+# Playback
+# ═════════════════════════════════════════════════════════════════════
+
+mpv_alive() {
+    local pid
+    pid=$(state_get mpv.pid)
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && [ -S "$YTPLAY_STATE/mpv.sock" ]
+}
+
+mpv_send() {
+    printf '%s\n' "$@" | nc -U "$YTPLAY_STATE/mpv.sock" > /dev/null 2>&1
+}
+
+mpv_ensure() {
+    local i
+    mpv_alive && return 0
+    rm -f "$YTPLAY_STATE/mpv.sock" "$YTPLAY_STATE/now"
+    nohup mpv --idle=yes --no-video --no-terminal \
+        --input-ipc-server="$YTPLAY_STATE/mpv.sock" \
+        --script="$YTPLAY_STATE/status.lua" \
+        --script-opts="ytplay-status=$YTPLAY_STATE/now" \
+        $YTPLAY_MPV_OPTS > /dev/null 2>&1 < /dev/null &
+    echo $! > "$YTPLAY_STATE/mpv.pid"
+    for (( i = 0; i < 50; i++ )); do
+        [ -S "$YTPLAY_STATE/mpv.sock" ] && return 0
+        sleep 0.1
+    done
+    return 1
+}
+
+mpv_pause_audio() {
+    mpv_alive && mpv_send '{"command":["set_property","pause",true]}'
+}
+
+play_audio() {
+    local mode="$1" id flag commands=() count=0
+    shift
+    while IFS= read -r id; do
+        [ -n "$id" ] || continue
+        if [ "$mode" = "replace" ] && [ "$count" -eq 0 ]; then
+            flag="replace"
+        else
+            flag="append-play"
+        fi
+        commands+=("{\"command\":[\"loadfile\",\"https://www.youtube.com/watch?v=${id}\",\"${flag}\"]}")
+        count=$(( count + 1 ))
+    done < <(valid_ids "$@")
+    [ "$count" -gt 0 ] || return 0
+
+    if ! mpv_ensure; then
+        notify "mpv failed to start"
+        return 1
+    fi
+    if [ "$mode" = "replace" ]; then
+        commands+=('{"command":["set_property","pause",false]}')
+        notify "Playing $count"
+    else
+        notify "Queued $count"
+    fi
+    mpv_send "${commands[@]}"
+}
+
+cmd_queue() {
+    play_audio append "$@"
+}
+
+cmd_ctl() {
+    mpv_alive || return 0
+    case "$1" in
+        pause) mpv_send '{"command":["cycle","pause"]}' ;;
+        next)  mpv_send '{"command":["playlist-next"]}' ;;
+        prev)  mpv_send '{"command":["playlist-prev"]}' ;;
+        stop)  mpv_send '{"command":["stop"]}' ;;
+        seek)  mpv_send "{\"command\":[\"seek\",${2:-10}]}" ;;
+    esac
+}
+
+video_urls() {
+    local id
+    VIDEO_URLS=()
+    while IFS= read -r id; do
+        [ -n "$id" ] && VIDEO_URLS+=("https://www.youtube.com/watch?v=${id}")
+    done < <(valid_ids "$@")
+    [ "${#VIDEO_URLS[@]}" -gt 0 ]
+}
+
+cmd_window() {
+    video_urls "$@" || return 0
+    mpv_pause_audio
+    nohup mpv --force-window=immediate $YTPLAY_MPV_OPTS "${VIDEO_URLS[@]}" > /dev/null 2>&1 < /dev/null &
+    notify "Opened ${#VIDEO_URLS[@]} in a window"
+}
+
+term_pixel_size() {
+    local reply
+    [ -t 0 ] || return 1
+    printf '\033[14t' > /dev/tty
+    IFS= read -rs -t 1 -d 't' reply < /dev/tty || return 1
+    reply="${reply#*[}"
+    IFS=';' read -r _ TERM_PX_H TERM_PX_W <<< "$reply"
+    [[ "$TERM_PX_H" =~ ^[1-9][0-9]*$ ]] && [[ "$TERM_PX_W" =~ ^[1-9][0-9]*$ ]]
+}
+
+clear_images() {
+    [ "$YTPLAY_THUMBS" = "1" ] && printf '\033_Ga=d,d=A,q=2\033\\'
+}
+
+cmd_term() {
+    local vo="$1" label args scale cols rows
+    shift
+    video_urls "$@" || return 0
+    mpv_pause_audio
+
+    if [ "$vo" = "kitty" ]; then
+        label="Video (terminal HD)"
+        args=(--vo=kitty --vo-kitty-use-shm=yes "$TERMINAL_FORMAT")
+        scale="${YTPLAY_HD_SCALE:-100}"
+        if [[ "$scale" =~ ^[1-9][0-9]?$ ]] && term_pixel_size; then
+            cols=$(tput cols)
+            rows=$(tput lines)
+            args+=(
+                "--vo-kitty-width=$(( TERM_PX_W * scale / 100 ))"
+                "--vo-kitty-height=$(( TERM_PX_H * scale / 100 ))"
+                "--vo-kitty-left=$(( cols * (100 - scale) / 200 + 1 ))"
+                "--vo-kitty-top=$(( rows * (100 - scale) / 200 + 1 ))"
+            )
+        fi
+    else
+        label="Video (terminal)"
+        args=(--vo=tct "$TERMINAL_FORMAT")
+    fi
+
+    clear_images > /dev/tty
+    clear
+    mpv "${args[@]}" \
+        --term-osd=force \
+        --term-osd-bar \
+        --term-status-msg='♪ [${playlist-pos-1}/${playlist-count}] | ⏱ ${time-pos}/${duration} | q: back to list' \
+        --term-playing-msg="⏵ ${label}: \${media-title}" \
+        --msg-level=cplayer=error,ffmpeg=error,file=error \
+        $YTPLAY_MPV_OPTS \
+        "${VIDEO_URLS[@]}"
+}
+
+# ═════════════════════════════════════════════════════════════════════
+# fzf state transitions
+# ═════════════════════════════════════════════════════════════════════
+
+cmd_start() {
+    if [ -n "$(state_get query)" ]; then
+        echo "transform-header($Y _header loading)+reload($Y _search)"
+    else
+        echo "$SEARCH_MODE_ACTIONS+transform-header($Y _header)"
+    fi
+}
+
+cmd_enter() {
+    case "$FZF_INPUT_STATE" in
+        disabled)
+            if [ -z "$FZF_QUERY" ]; then
+                state_set pending nav
+                return
+            fi
+            state_set query "$FZF_QUERY"
+            state_set pending search
+            echo "clear-query"
+            ;;
+        enabled)
+            echo "$NAV_MODE_ACTIONS"
+            ;;
+        *)
+            play_audio replace "$@"
+            echo "deselect-all+transform-footer($Y _footer)"
+            ;;
+    esac
+}
+
+cmd_esc() {
+    case "$FZF_INPUT_STATE" in
+        disabled|enabled)
+            state_set pending nav
+            echo "clear-query"
+            ;;
+        *)
+            state_set pending nav
+            echo "show-input+clear-query+deselect-all"
+            ;;
+    esac
+}
+
+cmd_settle() {
+    local pending
+    pending=$(state_get pending)
+    [ -n "$pending" ] || return 0
+    state_set pending ""
+    case "$pending" in
+        search) echo "transform-header($Y _header loading)+reload($Y _search)+$NAV_MODE_ACTIONS" ;;
+        *)      echo "$NAV_MODE_ACTIONS+search()" ;;
+    esac
+}
+
+cmd_arrow() {
+    local direction="$1"
+    if [ "$FZF_INPUT_STATE" = "hidden" ]; then
+        if [ "$direction" = "left" ]; then
+            cmd_ctl seek -10
+        else
+            cmd_ctl seek 10
+        fi
+    elif [ "$direction" = "left" ]; then
+        echo "backward-char"
+    else
+        echo "forward-char"
+    fi
+}
+
+cmd_label() {
+    if [ "$FZF_INPUT_STATE" = "hidden" ] && [ -n "$FZF_QUERY" ]; then
+        echo " ytplay $VERSION · filter: $FZF_QUERY "
+    else
+        echo " ytplay $VERSION "
+    fi
+}
+
+cmd_cycle() {
+    local next
+    case "$(state_get filter)" in
+        "")    next="today" ;;
+        today) next="week" ;;
+        week)  next="month" ;;
+        month) next="year" ;;
+        *)     next="" ;;
+    esac
+    state_set filter "$next"
+}
+
+# ═════════════════════════════════════════════════════════════════════
+# Startup
+# ═════════════════════════════════════════════════════════════════════
+
+write_status_script() {
+    cat > "$YTPLAY_STATE/status.lua" << 'EOF'
+local opts = { status = "" }
+require("mp.options").read_options(opts, "ytplay")
+
+local function write()
+    local line = "idle"
+    if mp.get_property_bool("idle-active") == false then
+        line = table.concat({
+            mp.get_property_bool("pause") and "pause" or "play",
+            (mp.get_property("media-title", "") or ""):gsub("[\t\r\n]", " "),
+            math.floor(mp.get_property_number("time-pos", 0) or 0),
+            math.floor(mp.get_property_number("duration", 0) or 0),
+            mp.get_property_number("playlist-pos-1", 0) or 0,
+            mp.get_property_number("playlist-count", 0) or 0,
+        }, "\t")
+    end
+    local file = io.open(opts.status .. ".tmp", "w")
+    if file then
+        file:write(line, "\n")
+        file:close()
+        os.rename(opts.status .. ".tmp", opts.status)
+    end
+end
+
+mp.add_periodic_timer(1, write)
+for _, property in ipairs({ "pause", "idle-active", "media-title", "playlist-pos", "playlist-count" }) do
+    mp.observe_property(property, "native", write)
+end
+EOF
+}
+
+kitty_query() {
+    local reply="" part saved
+    [ -t 0 ] && [ -t 1 ] || return 1
+    saved=$(stty -g < /dev/tty 2>/dev/null) || return 1
+    stty -echo < /dev/tty
+    printf '\033_Gi=31,a=q,%s\033\\\033[c' "$1" > /dev/tty
+    while IFS= read -rs -t 1 -d 'c' part < /dev/tty; do
+        reply="$reply$part"
+        [[ "$part" == *$'\033[?'* ]] && break
+    done
+    stty "$saved" < /dev/tty
+    [[ "$reply" == *"_Gi=31;OK"* ]]
+}
+
+detect_kitty_graphics() {
+    kitty_query 's=1,v=1,t=d,f=24;AAAA'
+}
+
+detect_kitty_files() {
+    local probe="$YTPLAY_STATE/thumbs/probe.png"
+    printf '%s' "$PROBE_PNG" | base64 -D > "$probe" 2>/dev/null || return 1
+    kitty_query "t=f,f=100;$(printf '%s' "$probe" | base64 | tr -d '\n')"
+}
+
+footer_refresher() {
+    local last="" current waited=0
+    while [ -d "$YTPLAY_STATE" ]; do
+        sleep 1
+        if [ ! -S "$YTPLAY_STATE/fzf.sock" ]; then
+            waited=$(( waited + 1 ))
+            [ "$waited" -gt 10 ] && return
+            continue
+        fi
+        current=$(cmd_footer)
+        if [ "$current" != "$last" ]; then
+            curl -s --max-time 2 --unix-socket "$YTPLAY_STATE/fzf.sock" -X POST http://localhost \
+                -d "transform-footer($Y _footer)" > /dev/null 2>&1 || return
+            last="$current"
+        fi
+    done
+}
+
+cleanup() {
+    local pid attempt
+    [ -n "$REFRESHER_PID" ] && kill "$REFRESHER_PID" 2>/dev/null
+    pid=$(state_get mpv.pid)
+    [ -n "$pid" ] && kill "$pid" 2>/dev/null
+    case "$YTPLAY_STATE" in
+        /tmp/ytplay.*)
+            for attempt in 1 2 3 4 5; do
+                rm -rf "$YTPLAY_STATE" 2>/dev/null
+                [ -e "$YTPLAY_STATE" ] || break
+                sleep 0.3
+            done
+            ;;
+    esac
+}
+
+main() {
+    local query="" max_results="" filter="" cmd fzf_version
+
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -h|--help)
+                show_help
+                exit 0
+                ;;
+            --today|--week|--month|--year)
+                filter="${1#--}"
+                ;;
+            --*)
+                echo -e "${ERROR}[✗]${NC} Unknown option: $1 ${DIM}(see ytplay --help)${NC}"
+                exit 1
+                ;;
+            *)
+                if [ -z "$query" ]; then
+                    query="$1"
+                elif [ -z "$max_results" ]; then
+                    max_results="$1"
+                else
+                    echo -e "${ERROR}[✗]${NC} Unexpected argument: $1 ${DIM}(quote your search query)${NC}"
+                    exit 1
+                fi
+                ;;
+        esac
+        shift
+    done
+
+    max_results="${max_results:-20}"
+    if ! [[ "$max_results" =~ ^[1-9][0-9]*$ ]]; then
+        echo -e "${ERROR}[✗]${NC} max_results must be a positive number, got: $max_results"
         exit 1
     fi
-done
 
-# ASCII Logo with colors
-echo -e "${INFO}┌─────────────────────────────────────────┐${NC}"
-echo -e "${INFO}│${NC}  ${BOLD}▀▄    ▄  ▀▀█▀▀  █▀▀▄  █     █▀▀█  ▀▄    ▄${NC} ${INFO}│${NC}"
-echo -e "${INFO}│${NC}  ${BOLD} █  █     █    █▄▄█  █     █▄▄█   █  █${NC}  ${INFO}│${NC}"
-echo -e "${INFO}│${NC}  ${BOLD}  ▀▀      ▀    ▀     ▀▀▀   ▀  ▀    ▀▀${NC}   ${INFO}│${NC}"
-echo -e "${INFO}│${NC}  ${SUCCESS}YouTube Terminal Player v2.4${NC}           ${INFO}│${NC}"
-echo -e "${INFO}└─────────────────────────────────────────┘${NC}"
-echo ""
-echo -e "${ERROR}[♥]${NC} Search: ${BOLD}\"$QUERY\"${NC} ${DIM}($MAX_RESULTS results, $FILTER_LABEL)${NC}"
-echo ""
+    for cmd in yt-dlp fzf jq mpv nc curl; do
+        if ! command -v "$cmd" &> /dev/null; then
+            echo -e "${ERROR}[✗]${NC} Error: $cmd is not installed"
+            exit 1
+        fi
+    done
 
-# Extract YouTube results as JSON (fast mode) - suppress shell-init errors
-RESULTS=$(yt-dlp --dump-json --flat-playlist --skip-download $DATE_FILTER "ytsearch${MAX_RESULTS}:${QUERY}" 2>/dev/null)
+    fzf_version=$(fzf --version | awk '{print $1}')
+    if [ "$(printf '%s\n' "0.63.0" "$fzf_version" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)" != "0.63.0" ]; then
+        echo -e "${ERROR}[✗]${NC} fzf 0.63 or newer is required, found $fzf_version ${DIM}- try: brew upgrade fzf${NC}"
+        exit 1
+    fi
 
-if [ -z "$RESULTS" ]; then
-    echo -e "${ERROR}[✗]${NC} No results found"
-    exit 1
-fi
+    if [ ! -t 0 ] || [ ! -t 1 ]; then
+        echo -e "${ERROR}[✗]${NC} ytplay needs an interactive terminal"
+        exit 1
+    fi
 
-# Format for fzf: "Title | Duration | Views | Author | ID"
-FORMATTED=$(echo "$RESULTS" | jq -r '
-    .title[0:60] + "|" + 
-    (if .duration then (.duration | tostring) else "0" end) + "|" + 
-    (if .view_count then (.view_count | tostring) else "0" end) + "|" + 
-    (.uploader // "Unknown")[0:25] + "|" + 
-    .id
-' | while IFS='|' read -r title duration views uploader id; do
-    # Format duration
-    duration=$(echo "$duration" | tr -d ' ')
-    # Validate duration is numeric
-    if [ "$duration" = "0" ] || [ -z "$duration" ] || ! [[ "$duration" =~ ^[0-9]+$ ]]; then
-        dur_formatted="N/A"
-    else
-        hours=$((duration / 3600))
-        minutes=$(((duration % 3600) / 60))
-        if [ $hours -gt 0 ]; then
-            dur_formatted="${hours}h$(printf '%02d' $minutes)m"
+    YTPLAY_STATE=$(mktemp -d /tmp/ytplay.XXXXXX) || exit 1
+    export YTPLAY_STATE
+    export YTPLAY_MAX="$max_results"
+    trap cleanup EXIT
+    trap 'exit 130' INT TERM
+
+    mkdir -p "$YTPLAY_STATE/thumbs"
+    state_set query "$query"
+    state_set filter "$filter"
+    write_status_script
+
+    if [ -z "$YTPLAY_THUMBS" ]; then
+        if detect_kitty_graphics; then
+            YTPLAY_THUMBS=1
         else
-            dur_formatted="${minutes}min"
+            YTPLAY_THUMBS=0
         fi
     fi
-    
-    # Format views
-    views_num=$(echo "$views" | tr -d ' ')
-    # Check if views_num is a valid number before comparison
-    if [[ "$views_num" =~ ^[0-9]+$ ]]; then
-        if [ "$views_num" -gt 1000000 ] 2>/dev/null; then
-            views_formatted="$(awk "BEGIN {printf \"%.1f\", $views_num/1000000}")M"
-        elif [ "$views_num" -gt 1000 ] 2>/dev/null; then
-            views_formatted="$((views_num / 1000))K"
-        else
-            views_formatted="$views_num"
-        fi
+    if [ "$YTPLAY_THUMBS" = "1" ] && detect_kitty_files; then
+        YTPLAY_THUMB_FILE=1
     else
-        # If not a number, display as is or "N/A"
-        views_formatted="${views_num:-N/A}"
+        YTPLAY_THUMB_FILE=0
     fi
-    
-    # Clean ID and create full link
-    id_clean=$(echo "$id" | tr -d ' ')
-    video_link="https://youtu.be/$id_clean"
-    
-    # Format: Title | Duration | Views | Author | Link
-    printf "%-60s | %7s | %6s | %-25s | %s\n" \
-        "$(echo "$title" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')" \
-        "$dur_formatted" \
-        "$views_formatted" \
-        "$(echo "$uploader" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')" \
-        "$video_link"
-done)
+    export YTPLAY_THUMBS YTPLAY_THUMB_FILE
 
-# Header for fzf
-HEADER="Title                                                        | Duration | Views  | Author                    | Link (Cmd+Click)"
+    footer_refresher &
+    REFRESHER_PID=$!
 
-# Interactive selection with fzf (multi-selection with Tab)
-SELECTED=$(echo "$FORMATTED" | fzf \
-    --multi \
-    --prompt="♫ Select videos (Tab=multi, Enter=play) ▶ " \
-    --height=100% \
-    --layout=reverse \
-    --info=inline \
-    --border=rounded \
-    --header="$HEADER | Use Tab to select multiple · Enter to play · Ctrl-A for all" \
-    --header-lines=0 \
-    --preview-window=up:3:wrap \
-    --preview='echo "📺 Selected: {1}"' \
-    --bind='ctrl-a:select-all,ctrl-d:deselect-all' \
-    --color='fg:#ffffff,bg:#000000,hl:#ff79c6,fg+:#ffffff,bg+:#2d2d2d,hl+:#ff79c6,info:#bd93f9,prompt:#50fa7b,pointer:#ff79c6,marker:#ff79c6,spinner:#bd93f9,header:#8be9fd:italic:underline')
+    fzf < /dev/null \
+        --ansi \
+        --multi \
+        --layout=reverse \
+        --height=100% \
+        --style=full \
+        --no-input \
+        --with-shell='/bin/bash -c' \
+        --delimiter=$'\t' \
+        --with-nth=1 \
+        --tiebreak=index \
+        --info=inline-right \
+        --prompt="$PROMPT_LIST" \
+        --pointer='▶' \
+        --marker='●' \
+        --list-label=" ytplay $VERSION " \
+        --preview-label=' Preview ' \
+        --header=' ' \
+        --footer="$(cmd_footer)" \
+        --preview="$Y _preview {2}" \
+        --preview-window='right,42%,wrap' \
+        --listen="$YTPLAY_STATE/fzf.sock" \
+        --color='hl:5,hl+:5,pointer:5,marker:2,prompt:6,spinner:5,info:8,border:8,label:6,header:6' \
+        --bind="start:transform($Y _start)" \
+        --bind="load:transform-header($Y _header)" \
+        --bind="enter:transform($Y _enter {+2})+transform($Y _settle)" \
+        --bind="esc:transform($Y _esc)+transform($Y _settle)" \
+        --bind="left:transform($Y _arrow left)" \
+        --bind="right:transform($Y _arrow right)" \
+        --bind="space:execute-silent($Y _ctl pause)+transform-footer($Y _footer)" \
+        --bind="n:execute-silent($Y _ctl next)" \
+        --bind="p:execute-silent($Y _ctl prev)" \
+        --bind="x:execute-silent($Y _ctl stop)+transform-footer($Y _footer)" \
+        --bind="a:execute-silent($Y _queue {+2})+deselect-all+transform-footer($Y _footer)" \
+        --bind="v:execute-silent($Y _window {+2})+deselect-all+transform-footer($Y _footer)" \
+        --bind="t:execute($Y _term tct {+2})+deselect-all+refresh-preview" \
+        --bind="h:execute($Y _term kitty {+2})+deselect-all+refresh-preview" \
+        --bind="s:$SEARCH_MODE_ACTIONS" \
+        --bind="/:$FILTER_MODE_ACTIONS" \
+        --bind="f:execute-silent($Y _cycle)+transform-header($Y _header loading)+reload($Y _search)" \
+        --bind="?:preview($Y _help)" \
+        --bind="q:abort" \
+        > /dev/null
 
-if [ -z "$SELECTED" ]; then
-    echo -e "${DIM}[#]${NC} No selection made"
     exit 0
-fi
+}
 
-# Count selections
-NUM_SELECTED=$(echo "$SELECTED" | wc -l | tr -d ' ')
-
-# Extract URLs
-VIDEO_URLS=()
-while IFS= read -r line; do
-    # Extract ID from link (format: 🔗 VIDEO_ID)
-    VIDEO_ID=$(echo "$line" | awk -F'|' '{print $NF}' | grep -oE '[a-zA-Z0-9_-]{11}' | head -1)
-    if [ -n "$VIDEO_ID" ]; then
-        VIDEO_URLS+=("https://www.youtube.com/watch?v=${VIDEO_ID}")
-    fi
-done <<< "$SELECTED"
-
-echo ""
-if [ "$NUM_SELECTED" -eq 1 ]; then
-    VIDEO_TITLE=$(echo "$SELECTED" | awk -F' \\| ' '{print $1}')
-    echo -e "${SUCCESS}[⏵]${NC} Playing: ${BOLD}$VIDEO_TITLE${NC}"
-else
-    echo -e "${SUCCESS}[⏵]${NC} Playing ${BOLD}$NUM_SELECTED${NC} videos ${DIM}(playlist)${NC}"
-fi
-echo ""
-
-# Ask for audio or video
-echo -e "${INFO}[⚑]${NC} Playback mode:"
-echo -e "  ${BOLD}[1]${NC} Audio only ${DIM}(default)${NC}"
-echo -e "  ${BOLD}[2]${NC} Video ${DIM}(window)${NC}"
-echo -e "  ${BOLD}[3]${NC} Video ${DIM}(terminal)${NC}"
-echo -ne "${NOTICE}Choice (1/2/3):${NC} "
-read -t 5 MODE || MODE="1"
-# Clean MODE variable (remove spaces/newlines)
-MODE=$(echo "$MODE" | tr -d ' \n\r')
-echo ""
-
-# Display keyboard shortcuts
-echo -e "${DIM}─────────────────────────────────────────${NC}"
-echo -e "${NOTICE}[♫]${NC} mpv shortcuts:"
-echo -e "${DIM}   <  >     : Previous/Next video${NC}"
-echo -e "${DIM}   ←  →     : Seek -/+ 5s${NC}"
-echo -e "${DIM}   ↑  ↓     : Volume +/-${NC}"
-echo -e "${DIM}   Space    : Pause/Play${NC}"
-echo -e "${DIM}   q        : Quit${NC}"
-echo -e "${DIM}─────────────────────────────────────────${NC}"
-echo ""
-
-case $MODE in
-    2)
-        echo -e "${NOTICE}[♫]${NC} Playing video (window)..."
-        echo ""
-        # mpv video window - force terminal OSD display with clean output
-        mpv --term-osd=force \
-            --term-osd-bar \
-            --term-status-msg='♪ [${playlist-pos-1}/${playlist-count}] | ⏱ ${time-pos}/${duration}' \
-            --term-playing-msg='⏵ Video: ${media-title}' \
-            --msg-level=cplayer=error,ffmpeg=error,file=error \
-            "${VIDEO_URLS[@]}"
-        ;;
-    3)
-        echo -e "${NOTICE}[♫]${NC} Playing video (terminal)..."
-        echo -e "${DIM}   Tip: Maximize terminal for best quality${NC}"
-        echo ""
-        # mpv terminal video (tct) - true-color terminal rendering
-        mpv --vo=tct \
-            --term-osd=force \
-            --term-osd-bar \
-            --term-status-msg='♪ [${playlist-pos-1}/${playlist-count}] | ⏱ ${time-pos}/${duration}' \
-            --term-playing-msg='⏵ Video (terminal): ${media-title}' \
-            --msg-level=cplayer=error,ffmpeg=error,file=error \
-            "${VIDEO_URLS[@]}"
+case "$1" in
+    _search|_header|_preview|_help|_footer|_queue|_ctl|_window|_term|_start|_enter|_esc|_cycle|_arrow|_label|_settle)
+        if [ -z "$YTPLAY_STATE" ] || [ ! -d "$YTPLAY_STATE" ]; then
+            exit 1
+        fi
+        internal="cmd_${1#_}"
+        shift
+        "$internal" "$@"
         ;;
     *)
-        echo -e "${NOTICE}[♫]${NC} Playing audio..."
-        echo ""
-        # mpv audio - force terminal OSD display with clean output
-        mpv --no-video \
-            --term-osd=force \
-            --term-osd-bar \
-            --term-status-msg='♪ [${playlist-pos-1}/${playlist-count}] | ⏱ ${time-pos}/${duration}' \
-            --term-playing-msg='⏵ Audio: ${media-title}' \
-            --msg-level=cplayer=error,ffmpeg=error,file=error \
-            "${VIDEO_URLS[@]}"
+        main "$@"
         ;;
 esac

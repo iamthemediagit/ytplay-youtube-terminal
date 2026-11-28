@@ -11,6 +11,8 @@ YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
+RAW_URL="https://raw.githubusercontent.com/iamthemediagit/ytplay-youtube-terminal/main"
+
 # Functions
 print_header() {
     echo ""
@@ -82,18 +84,24 @@ install_ytplay() {
     # Create ~/.local/bin if it doesn't exist
     mkdir -p "$HOME/.local/bin"
     
-    # Get script directory
-    SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-    
-    # Copy ytplay to ~/.local/bin
-    if [ -f "$SCRIPT_DIR/bin/ytplay" ]; then
-        cp "$SCRIPT_DIR/bin/ytplay" "$HOME/.local/bin/ytplay"
-        chmod +x "$HOME/.local/bin/ytplay"
-        print_success "ytplay installed to ~/.local/bin/ytplay"
-    else
-        print_error "ytplay script not found in $SCRIPT_DIR/bin/"
-        exit 1
+    # Get script directory (empty when piped through curl | bash)
+    SCRIPT_DIR=""
+    if [ -n "${BASH_SOURCE[0]}" ]; then
+        SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
     fi
+
+    # Copy ytplay to ~/.local/bin, or download it when run without the repository
+    if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/bin/ytplay" ]; then
+        cp "$SCRIPT_DIR/bin/ytplay" "$HOME/.local/bin/ytplay"
+    else
+        print_info "Downloading ytplay from $RAW_URL..."
+        if ! curl -fsSL "$RAW_URL/bin/ytplay" -o "$HOME/.local/bin/ytplay"; then
+            print_error "Could not download ytplay from $RAW_URL/bin/ytplay"
+            exit 1
+        fi
+    fi
+    chmod +x "$HOME/.local/bin/ytplay"
+    print_success "ytplay installed to ~/.local/bin/ytplay"
 }
 
 check_path() {
@@ -106,14 +114,11 @@ check_path() {
         print_warning "~/.local/bin is not in your PATH"
         print_info "Adding to your shell configuration..."
         
-        # Detect shell
-        if [ -n "$ZSH_VERSION" ]; then
-            SHELL_RC="$HOME/.zshrc"
-        elif [ -n "$BASH_VERSION" ]; then
-            SHELL_RC="$HOME/.bashrc"
-        else
-            SHELL_RC="$HOME/.zshrc"  # Default to zsh
-        fi
+        # Detect the user's login shell (this script itself always runs in bash)
+        case "$(basename "${SHELL:-zsh}")" in
+            bash) SHELL_RC="$HOME/.bash_profile" ;;
+            *)    SHELL_RC="$HOME/.zshrc" ;;
+        esac
         
         # Add to shell RC if not already present
         if ! grep -q 'export PATH="$HOME/.local/bin:$PATH"' "$SHELL_RC" 2>/dev/null; then
@@ -135,11 +140,9 @@ print_completion() {
     print_info "Examples:"
     echo "  ytplay \"lofi hip hop\""
     echo "  ytplay \"documentary\" 50"
+    echo "  ytplay \"tech news\" --week"
     echo ""
-    print_info "Documentation:"
-    echo "  README.md - Main documentation"
-    echo "  docs/ytplay-quickstart.md - Quick start guide"
-    echo "  docs/mpv-keyboard-shortcuts.md - Keyboard shortcuts"
+    print_info "Help: ytplay --help"
     echo ""
     print_success "Enjoy ytplay! 🎧"
     echo ""
