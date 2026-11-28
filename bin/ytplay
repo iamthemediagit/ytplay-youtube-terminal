@@ -30,9 +30,31 @@ TERMINAL_FORMAT='--ytdl-format=bestvideo[height<=?720]+bestaudio/best'
 
 JQ_DEFS='
     def clean: gsub("[\\t\\n\\r]"; " ") | gsub("^ +| +$"; "");
-    def rpad(n): if length >= n then .[0:n] else . + (" " * (n - length)) end;
-    def lpad(n): if length >= n then . else (" " * (n - length)) + . end;
-    def fit(n): if length > n then .[0:n - 1] + "…" else rpad(n) end;
+    def spaces(n): if n > 0 then " " * n else "" end;
+    def lpad(n): spaces(n - length) + .;
+    def cell_width:
+        if . < 768 then 1
+        elif (. >= 768 and . <= 879) or (. >= 8203 and . <= 8207) or (. >= 65024 and . <= 65039) then 0
+        elif (. >= 4352 and . <= 4447) or (. >= 11904 and . <= 42191) or (. >= 44032 and . <= 55203)
+            or (. >= 63744 and . <= 64255) or (. >= 65072 and . <= 65103) or (. >= 65280 and . <= 65376)
+            or (. >= 65504 and . <= 65510) or (. >= 126976 and . <= 129791) or (. >= 131072 and . <= 262141)
+        then 2
+        elif . as $c | [8986,8987,9193,9194,9195,9196,9200,9203,9725,9726,9748,9749,9800,9801,9802,9803,
+            9804,9805,9806,9807,9808,9809,9810,9811,9855,9875,9889,9898,9899,9917,9918,9924,9925,9934,
+            9940,9962,9970,9971,9973,9978,9981,9989,9994,9995,10024,10060,10062,10067,10068,10069,10071,
+            10133,10134,10135,10160,10175,11035,11036,11088,11093] | index($c)
+        then 2
+        else 1 end;
+    def display_width: [explode[] | cell_width] | add // 0;
+    def fit(n):
+        if display_width <= n then . + spaces(n - display_width)
+        else
+            reduce explode[] as $c ({w: 0, out: [], full: false};
+                if .full then .
+                elif .w + ($c | cell_width) <= n - 1 then .w += ($c | cell_width) | .out += [$c]
+                else .full = true end)
+            | (.out | implode) + "…" + spaces(n - 1 - .w)
+        end;
     def fmt_duration:
         if (type == "number") and (. > 0) then
             (floor) as $d
@@ -42,13 +64,13 @@ JQ_DEFS='
               then "\($h)h\(if $m < 10 then "0" else "" end)\($m)m"
               else "\($m)min"
               end
-        else "N/A" end;
+        else "" end;
     def fmt_views:
         if type == "number" then
             if . > 1000000 then "\((. / 100000 | floor) / 10)M"
             elif . > 1000 then "\(. / 1000 | floor)K"
             else tostring end
-        else "N/A" end;
+        else "" end;
     def length_label: if .live_status == "is_live" then "LIVE" else (.duration | fmt_duration) end;
 '
 
@@ -183,7 +205,7 @@ cmd_search() {
             (($title | fit($w))
                 + "  \u001b[90m" + (length_label | lpad(7))
                 + "  " + (.view_count | fmt_views | lpad(6))
-                + "  " + ((.uploader // .channel // "Unknown") | clean | fit(22))
+                + "  " + ((.uploader // .channel // "") | clean | fit(22))
                 + "\u001b[0m"),
             .id,
             $title
@@ -284,8 +306,9 @@ cmd_preview() {
     jq -r --arg id "$id" "$JQ_DEFS"'
         select(.id == $id)
         | "\u001b[1m\((.title // "Untitled") | clean)\u001b[0m",
-          "\u001b[36m\(.uploader // .channel // "Unknown")\u001b[0m",
-          "\u001b[90m\(length_label) · \(.view_count | fmt_views) views\u001b[0m",
+          ((.uploader // .channel // "") | if . == "" then empty else "\u001b[36m\(.)\u001b[0m" end),
+          ([length_label, (.view_count | fmt_views | if . == "" then empty else . + " views" end)]
+              | map(select(. != "")) | if length == 0 then empty else "\u001b[90m" + join(" · ") + "\u001b[0m" end),
           "",
           (.description // "" | if . == "" then empty else ., "" end),
           "\u001b[90mhttps://youtu.be/\(.id)\u001b[0m"

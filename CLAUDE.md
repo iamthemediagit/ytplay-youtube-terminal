@@ -69,6 +69,6 @@ When testing playback, set `YTPLAY_MPV_OPTS="--ao=null"` so nothing is heard.
 
 `YTPLAY_HD_SCALE` (percentage of the terminal used by HD video), `YTPLAY_THUMBS` (0 or 1, auto-detected otherwise), `YTPLAY_MPV_OPTS` (extra options for every mpv instance).
 
-## Documentation state
+## Documentation
 
-`README.md` is current for v3.0. `CHANGELOG.md` stops at 2.1, and `docs/`, `FINAL-SUMMARY.md`, `PROJECT-INFO.md` and `SETUP-COMPLETE.md` describe the pre-3.0 interface: do not treat them as a reference for current behaviour.
+`README.md` and `CHANGELOG.md` are the only user documentation; keep both in step with behaviour changes.

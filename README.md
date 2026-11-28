@@ -1,292 +1,128 @@
-# 🎧 ytplay - YouTube Terminal Player
+<h1 align="center">ytplay</h1>
 
-> Simple, powerful, and native YouTube player for the terminal using fzf + mpv + yt-dlp
+<p align="center">
+  <b>YouTube in your terminal. Search, listen, watch, and never leave the TUI.</b><br>
+  One bash script on top of fzf, mpv and yt-dlp.
+</p>
 
-[![Platform](https://img.shields.io/badge/platform-macOS-lightgrey)](https://www.apple.com/macos/)
-[![Shell](https://img.shields.io/badge/shell-bash-green)](https://www.gnu.org/software/bash/)
-[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Version](https://img.shields.io/badge/version-3.0-brightgreen)](CHANGELOG.md)
+<p align="center">
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-3.0-brightgreen" alt="Version 3.0"></a>
+  <img src="https://img.shields.io/badge/platform-macOS-lightgrey" alt="macOS">
+  <img src="https://img.shields.io/badge/shell-bash%203.2+-green" alt="bash 3.2+">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
+</p>
 
-![ytplay demo](https://img.shields.io/badge/demo-coming_soon-orange)
+## Why
 
-## ✨ Features
+Most terminal YouTube tools make you pick a video, play it, and then start over. ytplay stays open: the music keeps playing in the background while you search for the next thing, queue it, or switch to video, all from the same screen and with single-key shortcuts.
 
-### 🆕 NEW in v3.0 - a TUI you never leave
-- 🔁 **Persistent interface** - Search again, change the period, play something else: the list stays open until you quit
-- 🎧 **Background audio** - Music keeps playing while you browse; pause, skip, seek and queue from the list
-- 📟 **Now-playing bar** - Title, position and queue position always visible, with the key cheat-sheet
-- 🖼️ **Preview pane** - Thumbnail (terminals with Kitty graphics), channel, duration, views and description
-- ⌨️ **Single-key shortcuts** - No more timed question: Enter for audio, `v` / `t` / `h` for video, `?` for the full list
-- 🎨 **Follows your theme** - No forced background, columns adapt to the terminal width
+## Features
 
-### v2.5
-- 🖼️ **Terminal HD Mode** - Real-pixel video in the terminal via the Kitty graphics protocol (mpv --vo=kitty), full terminal size with shared-memory frames
-- ⏰ **Working Temporal Filters** - `--today`, `--week`, `--month`, `--year` now use YouTube's own upload-date filter, and can be placed anywhere on the command line
-- 🛡️ **Robust Parsing** - Titles containing `|` no longer break the columns; clear messages on bad arguments, empty results or a failing yt-dlp
-- 📉 **Lighter Terminal Video** - Terminal modes cap the stream at 720p
+- **A TUI you never leave** - Search again, filter, change the period, play something else. The list stays open until you quit.
+- **Background audio** - Pause, seek, skip and queue from the list while you keep browsing.
+- **Video inside the terminal** - True-color blocks in any true-color terminal, or real pixels through the Kitty graphics protocol (Rex, kitty, Ghostty).
+- **Video in a window** - When you want the full picture, one key opens mpv.
+- **Thumbnails in the preview pane** - Next to the title and description, on terminals with Kitty graphics.
+- **Playlists on the fly** - Tick several results with `Tab`, play them, add more to the queue later.
+- **Period filter** - All time, today, this week, this month, this year, using YouTube's own upload-date filter.
+- **Single-key shortcuts** - Navigation mode where letters are commands; `?` lists them all.
+- **Follows your theme** - No forced background, columns adapt to the terminal width.
+- **One file** - A single bash script you can read and change.
 
-### v2.4
-- 🎥 **Terminal Video Mode** - Watch videos directly in terminal with true-color rendering (mpv --vo=tct)
-- 🔧 **Enhanced Mode Selection** - Improved input handling for mode selection
-
-### v2.3
-- ⏰ **Temporal Filters** - Search by time period (--today, --week, --month, --year)
-- 🎨 **Terminal Guru Design** - Elegant Unicode icons and cohesive color palette
-- 📊 **Clean Display** - Optimized metadata presentation
-
-### v2.1 Updates
-- 🎨 **ASCII Logo** - Beautiful startup screen
-- 📊 **Formatted columns** - Clean table display with Title | Duration | Views | Author
-- ⏱️ **Human-readable duration** - "15min", "1h23m" instead of raw seconds
-- 👁️ **View count** - See popularity at a glance ("1.5M", "234K")
-- 📅 **Formatted dates** - "Jan'24", "Feb'23" for easy reading
-- 📊 **Playlist counter** - Real-time position display in mpv `[2/5]`
-
-### Core Features
-- 🔍 **Interactive search** - Search YouTube with fuzzy finder (fzf)
-- 🎵 **Multi-selection** - Select multiple videos to create playlists on the fly (Tab key)
-- 🎮 **Playlist navigation** - Navigate between tracks from the list (`n` `p`)
-- 📊 **Rich metadata** - See title, duration, uploader, and date before playing
-- 🎧 **Audio-first** - Optimized for audio streaming (save bandwidth)
-- 📹 **Video support** - Full video playback when needed
-- ⚡ **Blazing fast** - Native Unix stack (no Python dependencies)
-- 🔧 **Highly customizable** - Simple bash script you can modify
-
-## 🎯 Quick Start
+## Install
 
 ```bash
-# One-line install
 curl -fsSL https://raw.githubusercontent.com/iamthemediagit/ytplay-youtube-terminal/main/install.sh | bash
+```
 
-# Or from a clone
+Or from a clone:
+
+```bash
 git clone https://github.com/iamthemediagit/ytplay-youtube-terminal.git
 cd ytplay-youtube-terminal
 ./install.sh
 ```
 
-### Usage
+The installer needs macOS and [Homebrew](https://brew.sh). It installs the missing dependencies (`yt-dlp`, `fzf`, `mpv`, `jq`), copies `ytplay` to `~/.local/bin` and adds that directory to your PATH if needed.
+
+<details>
+<summary>Manual install</summary>
 
 ```bash
-# Open the app and type a search
-ytplay
-
-# Or start with a search
-ytplay "lofi hip hop"
-
-# More results
-ytplay "documentary" 50
-
-# Search with temporal filter
-ytplay "tech news" 20 --today
-ytplay "documentaire" --week
-ytplay --month "music" 30
-
-# Direct URL
-mpv --no-video "https://youtube.com/watch?v=VIDEO_ID"
+brew install yt-dlp fzf mpv jq
+mkdir -p ~/.local/bin
+cp bin/ytplay ~/.local/bin/
+chmod +x ~/.local/bin/ytplay
 ```
 
-## 🎮 Keys
+fzf 0.63 or newer is required.
+</details>
 
-Every shortcut is a single key. The list is in navigation mode: letters are commands, not text.
+## Usage
+
+```bash
+ytplay                          # open the app and type a search
+ytplay "lofi hip hop"           # start with a search
+ytplay "documentary" 50         # more results
+ytplay "tech news" --today      # period: --today --week --month --year
+```
+
+## Keys
+
+The list is in navigation mode: every shortcut is a single key.
 
 | Key | Action |
 |-----|--------|
-| `Enter` | Play now as background audio: replaces what is playing |
-| `a` | Add to the queue: plays after what is already playing |
-| `Tab` | Tick several videos first; `Enter`, `a`, `v`, `t`, `h` then apply to all ticked |
+| `Enter` | Play now, as audio in the background (replaces the queue) |
+| `a` | Add to the queue (keeps playing) |
+| `Tab` | Tick several, then `Enter` or `a` |
 | `Space` | Pause / resume |
 | `n` / `p` | Next / previous track |
 | `←` / `→` | Seek -/+ 10s |
 | `x` | Stop audio |
 | `v` | Video in a window |
-| `t` | Video in the terminal (true-color blocks, any true-color terminal) |
-| `h` | Video in the terminal, HD (Kitty graphics: Rex, kitty, Ghostty) |
+| `t` | Video in the terminal (true-color blocks) |
+| `h` | Video in the terminal, HD (Kitty graphics) |
 | `s` | New YouTube search |
 | `/` | Filter the current results |
 | `f` | Cycle the period: all time, today, week, month, year |
-| `Esc` | Clear the filter and the ticks |
+| `Esc` | Clear the filter and the selection |
 | `?` | Help |
 | `q` | Quit |
 
-`s` and `/` open a text prompt: type, then `Enter` to confirm or `Esc` to cancel. The bottom bar shows the frequent keys on two lines; `?` lists everything.
-In terminal video, `q` brings you back to the list. Audio takes a few seconds to start while the stream is resolved.
+`s` and `/` open a text prompt: type, then `Enter` to confirm or `Esc` to cancel. In terminal video, `q` brings you back to the list.
 
-## 📋 Requirements
+## Video modes
 
-- **macOS** (tested on Apple Silicon & Intel)
-- [Homebrew](https://brew.sh)
-- Dependencies (auto-installed by `install.sh`):
-  - `yt-dlp` - YouTube extraction
-  - `fzf` 0.63 or newer - Interface
-  - `mpv` - Media player
-  - `jq` - JSON processor
+| Key | Rendering | Works in |
+|-----|-----------|----------|
+| `t` | True-color half blocks (`mpv --vo=tct`) | Any true-color terminal |
+| `h` | Real pixels (`mpv --vo=kitty`, shared-memory frames) | Rex, kitty, Ghostty |
+| `v` | Regular mpv window | Everywhere |
 
-## 🚀 Installation
+Terminal modes cap the stream at 720p. If HD playback stutters, shrink the picture: `YTPLAY_HD_SCALE=60 ytplay` draws it at 60% of the terminal, centered.
 
-### Automated Install (Recommended)
+## Configuration
 
 ```bash
-git clone https://github.com/iamthemediagit/ytplay-youtube-terminal.git
-cd ytplay-youtube-terminal
-./install.sh
+YTPLAY_HD_SCALE=60                        # HD picture at 60% of the terminal
+YTPLAY_THUMBS=0                           # disable thumbnails (1 forces them)
+YTPLAY_MPV_OPTS="--shuffle --volume=70"   # extra options for every mpv instance
 ```
 
-The script will:
-1. ✅ Check dependencies
-2. ✅ Install missing tools via Homebrew
-3. ✅ Copy `ytplay` to `~/.local/bin` (or download it when run through `curl | bash`)
-4. ✅ Add `~/.local/bin` to your PATH if missing (`~/.zshrc`, or `~/.bash_profile` for bash users)
+## Good to know
 
-### Manual Install
+- Audio takes a few seconds to start while the stream is resolved.
+- Thumbnails and HD video need a terminal with the Kitty graphics protocol. Everything else works without it.
+- YouTube changes often. If searches fail or return nothing, update yt-dlp first: `brew upgrade yt-dlp`.
+- macOS only for now.
 
-```bash
-# Install dependencies
-brew install yt-dlp fzf mpv jq
+## Contributing
 
-# Copy script
-mkdir -p ~/.local/bin
-cp bin/ytplay ~/.local/bin/
-chmod +x ~/.local/bin/ytplay
+Issues and pull requests are welcome. The whole program is `bin/ytplay`; `CLAUDE.md` describes how it is put together.
 
-# Add to PATH (if not already)
-echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
-source ~/.zshrc
-```
+## License
 
-## 📚 Documentation
+[MIT](LICENSE)
 
-- **[Quick Start Guide](docs/ytplay-quickstart.md)** - Essential commands and shortcuts ⚡
-- **[Complete Documentation](docs/ytplay-interactive-youtube.md)** - In-depth guide 📖
-- **[mpv Keyboard Shortcuts](docs/mpv-keyboard-shortcuts.md)** - All mpv controls ⌨️
-- **[Complete Summary](docs/YTPLAY-RESUME.md)** - Full feature overview 🎯
-
-## 💡 Use Cases
-
-### Daily listening
-```bash
-ytplay "podcast tech" 10 --today
-# Enter to listen, keep browsing
-```
-
-### Music playlist
-```bash
-ytplay "pink floyd" 30
-# Tab to select 5-10 tracks, Enter
-# n / p to navigate
-```
-
-### Podcast series
-```bash
-ytplay "lex fridman podcast" 20 --week
-# Tab on multiple episodes, Enter
-# a to queue more while listening
-```
-
-### Terminal video experience
-```bash
-ytplay "nature documentary" 10 --month
-# h (real pixels) in Rex, kitty or Ghostty
-# t (true-color blocks) in any other terminal
-# Maximize terminal for best quality
-```
-
-HD mode fills the terminal and hands frames to it through shared memory. If playback stutters, shrink the picture: `YTPLAY_HD_SCALE=60 ytplay "nature documentary"` draws it at 60% of the terminal, centered.
-
-### Download for offline (plane mode)
-```bash
-# Find video with ytplay, copy URL, then:
-yt-dlp -f bestaudio -x --audio-format m4a "URL"
-```
-
-## ⚙️ Configuration
-
-### Create aliases
-```bash
-# Add to ~/.zshrc
-alias yt='ytplay'
-alias ytm='ytplay "music"'
-alias ytpod='ytplay "podcast"'
-
-source ~/.zshrc
-```
-
-### Environment variables
-```bash
-YTPLAY_HD_SCALE=60        # HD picture at 60% of the terminal
-YTPLAY_THUMBS=0           # Disable thumbnails (1 forces them)
-YTPLAY_MPV_OPTS="--shuffle --volume=70"   # Extra options for every mpv instance
-```
-
-## 🆚 Comparison
-
-| Feature | ytplay | yewtube | mpv direct |
-|---------|--------|---------|------------|
-| Installation | ✅ Simple bash | ⚠️ Python deps | ✅ Native |
-| Multi-selection | ✅ Tab | ❌ No | ❌ No |
-| Navigation | ✅ n / p | ✅ Yes | ❌ No |
-| Filtering | ✅ Powerful fzf | ⚠️ Basic | ❌ No |
-| Stability | ✅ Stable | ⚠️ macOS bugs | ✅ Stable |
-| Metadata | ✅ Before play | ✅ Yes | ❌ No |
-
-**Verdict**: ytplay = Best balance simplicity/power
-
-## 🔧 Troubleshooting
-
-```bash
-# Update yt-dlp (important!)
-brew upgrade yt-dlp
-
-# Check dependencies
-yt-dlp --version
-fzf --version
-jq --version
-mpv --version
-
-# Reinstall ytplay
-cd ytplay-youtube-terminal
-./install.sh
-```
-
-### Common issues
-
-**"ytplay: command not found"**
-```bash
-# Check PATH
-echo $PATH | grep ".local/bin"
-
-# Add to PATH if missing
-echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
-source ~/.zshrc
-```
-
-**"No results found"**
-```bash
-# Update yt-dlp (YouTube API changes frequently)
-brew upgrade yt-dlp
-```
-
-## 🤝 Contributing
-
-Contributions welcome! Please feel free to submit a Pull Request.
-
-## 📄 License
-
-MIT License - see [LICENSE](LICENSE) file for details
-
-## 🙏 Credits
-
-Built with:
-- [yt-dlp](https://github.com/yt-dlp/yt-dlp) - YouTube extractor
-- [fzf](https://github.com/junegunn/fzf) - Fuzzy finder
-- [mpv](https://mpv.io) - Media player
-- [jq](https://stedolan.github.io/jq/) - JSON processor
-
-## ⭐ Star History
-
-If this project helped you, please consider giving it a star ⭐
-
----
-
-**Made with ❤️ for the terminal**
-
-*Enjoy your terminal-based YouTube experience!*
+Built on [yt-dlp](https://github.com/yt-dlp/yt-dlp), [fzf](https://github.com/junegunn/fzf), [mpv](https://mpv.io) and [jq](https://jqlang.github.io/jq/).
