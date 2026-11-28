@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [3.1.0] - 2026-11-28
+
+### Added
+- **Video in the preview pane** - `Space` plays the selected video where the thumbnail was; the list stays usable and the video keeps playing while you browse; `Space` again pauses and resumes
+- **Full screen toggle** - `t` switches the playing video to full screen and back without reloading the stream; `Space`, arrows, `n` / `p` work in full screen; true-color blocks when the terminal has no Kitty graphics
+- **Loading phases** - The preview's top border and the pane show `Resolving…`, `YouTube wait: Ns left`, `Opening stream…` and `Buffering N%` instead of a bare `Loading…`
+- **Failure messages** - Unavailable, age-restricted, blocked or network failures are named in the preview's top border
+- **Environment variables** - `YTPLAY_VIDEO_HEIGHT`, `YTPLAY_VIDEO_FPS`, `YTPLAY_FAST_START` (HLS-first start that skips YouTube's wait), `YTPLAY_VIDEO_ID`
+
+### Changed
+- The playback status (state, position, queue, title, messages) moved from the footer to the preview's top border; the footer is now only the shortcuts, with coloured keys and symbols (`⏎` `␣` `⇥` `⎋`)
+- One mpv plays audio, pane video and full screen; switching between them keeps the stream and the position
+- The stream is capped at 1080p and 30 fps instead of 720p, preferring VP9 or AVC over low-bitrate AV1, which made full-screen video look pixelated
+- `Enter` on the playing row hides the picture and keeps the audio, without reloading
+- `v` opens the window at the current position of the playing video
+- `x` stops playback and brings the thumbnail back
+- The preview pane follows terminal resizes while a video plays in it
+
+### Removed
+- `h` (terminal HD video): `t` now chooses Kitty graphics or true-color blocks automatically
+- `YTPLAY_HD_SCALE`
+
+---
+
 ## [3.0.0] - 2026-11-28
 
 ### Added
