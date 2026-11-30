@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Full screen toggle** - `t` switches the playing video to full screen and back without reloading the stream; `Space`, arrows, `n` / `p` work in full screen; true-color blocks when the terminal has no Kitty graphics
 - **Loading phases** - The preview's top border and the pane show `Resolving…`, `YouTube wait: Ns left`, `Opening stream…` and `Buffering N%` instead of a bare `Loading…`
 - **Failure messages** - Unavailable, age-restricted, blocked or network failures are named in the preview's top border
+- **Sort by date** - Results are shown newest first by default; `o` switches the current results to relevance and back, without a new search; the list has an age column (`3d`, `5mo`, `4y`). Dates are YouTube's approximate ones and live streams have none
 - **Environment variables** - `YTPLAY_VIDEO_HEIGHT`, `YTPLAY_VIDEO_FPS`, `YTPLAY_FAST_START` (HLS-first start that skips YouTube's wait), `YTPLAY_VIDEO_ID`
 
 ### Changed

@@ -20,7 +20,7 @@ NC='\033[0m'
 
 PROMPT_LIST='Filter ▶ '
 PROMPT_SEARCH='YouTube ▶ '
-NAV_KEYS="space,n,p,x,a,v,t,s,/,f,?,q"
+NAV_KEYS="space,n,p,x,a,v,t,s,/,f,o,?,q"
 REFRESH_STATUS="transform-preview-label($Y _status)"
 REFRESH_CHROME="transform-footer($Y _footer)+transform-list-label($Y _label)"
 SEARCH_MODE_ACTIONS="unbind($NAV_KEYS)+show-input+disable-search+clear-query+change-prompt($PROMPT_SEARCH)+$REFRESH_CHROME"
@@ -71,6 +71,14 @@ JQ_DEFS='
             if . > 1000000 then "\((. / 100000 | floor) / 10)M"
             elif . > 1000 then "\(. / 1000 | floor)K"
             else tostring end
+        else "" end;
+    def fmt_age($now):
+        if type == "number" then
+            (($now - .) / 86400 | floor) as $d
+            | if $d < 1 then "today"
+              elif $d < 60 then "\($d)d"
+              elif $d < 730 then "\($d / 30 | floor)mo"
+              else "\($d / 365 | floor)y" end
         else "" end;
     def length_label: if .live_status == "is_live" then "LIVE" else (.duration | fmt_duration) end;
 '
@@ -129,6 +137,7 @@ keys_help() {
   s        New YouTube search
   /        Filter the list
   f        Cycle the upload period
+  o        Sort: newest first / relevance
   Esc      Clear filter and ticks
 
   ?        This help
@@ -181,7 +190,7 @@ valid_ids() {
 # ═════════════════════════════════════════════════════════════════════
 
 cmd_search() {
-    local query filter sp target width status=0 count
+    local query filter sp target status=0 count
     query=$(state_get query)
     filter=$(state_get filter)
     : > "$YTPLAY_STATE/meta"
@@ -194,19 +203,32 @@ cmd_search() {
         target="ytsearch${YTPLAY_MAX}:${query}"
     fi
 
-    yt-dlp --dump-json --flat-playlist --skip-download --playlist-end "$YTPLAY_MAX" "$target" \
+    yt-dlp --dump-json --flat-playlist --skip-download --playlist-end "$YTPLAY_MAX" \
+        --extractor-args "youtubetab:approximate_date" "$target" \
         > "$YTPLAY_STATE/results.tmp" 2>/dev/null || status=$?
     mv "$YTPLAY_STATE/results.tmp" "$YTPLAY_STATE/results.jsonl"
 
-    width=$(( ${FZF_COLUMNS:-120} * 58 / 100 - 46 ))
-    [ "$width" -lt 30 ] && width=30
+    cmd_list > "$YTPLAY_STATE/list.tmp"
+    count=$(wc -l < "$YTPLAY_STATE/list.tmp" | tr -d ' ')
+    printf '%s\t%s\n' "$count" "$status" > "$YTPLAY_STATE/meta"
+    fetch_thumbs $(cut -f2 "$YTPLAY_STATE/list.tmp") > /dev/null 2>&1 &
+    cat "$YTPLAY_STATE/list.tmp"
+}
 
-    jq -r --argjson w "$width" "$JQ_DEFS"'
-        select(.id != null and .ie_key == "Youtube")
+cmd_list() {
+    local width
+    width=$(( ${FZF_COLUMNS:-120} * 58 / 100 - 53 ))
+    [ "$width" -lt 22 ] && width=22
+
+    jq -rs --argjson w "$width" --arg sort "$(state_get sort)" --argjson now "$(date +%s)" "$JQ_DEFS"'
+        [.[] | select(.id != null and .ie_key == "Youtube")]
+        | (if $sort == "date" then sort_by(-(.timestamp // 0)) else . end)
+        | .[]
         | ((.title // "Untitled") | clean) as $title
         | [
             (($title | fit($w))
                 + "  \u001b[90m" + (length_label | lpad(7))
+                + "  " + (.timestamp | fmt_age($now) | lpad(5))
                 + "  " + (.view_count | fmt_views | lpad(6))
                 + "  " + ((.uploader // .channel // "") | clean | fit(22))
                 + "\u001b[0m"),
@@ -214,18 +236,26 @@ cmd_search() {
             $title
           ]
         | join("\t")
-    ' "$YTPLAY_STATE/results.jsonl" > "$YTPLAY_STATE/list.tmp" 2>/dev/null
+    ' "$YTPLAY_STATE/results.jsonl" 2>/dev/null
+}
 
-    count=$(wc -l < "$YTPLAY_STATE/list.tmp" | tr -d ' ')
-    printf '%s\t%s\n' "$count" "$status" > "$YTPLAY_STATE/meta"
-    fetch_thumbs $(cut -f2 "$YTPLAY_STATE/list.tmp") > /dev/null 2>&1 &
-    cat "$YTPLAY_STATE/list.tmp"
+cmd_sort() {
+    if [ "$(state_get sort)" = "date" ]; then
+        state_set sort ""
+    else
+        state_set sort date
+    fi
 }
 
 cmd_header() {
     local query label count status
     query=$(state_get query)
     label=$(filter_label "$(state_get filter)")
+    if [ "$(state_get sort)" = "date" ]; then
+        label="$label · newest"
+    else
+        label="$label · relevance"
+    fi
     if [ -z "$query" ]; then
         echo "Type a search and press Enter"
         return
@@ -422,7 +452,7 @@ cmd_footer() {
         enabled)  wrap_keys "$width" "⏎ keep filter" "⎋ clear" ;;
         *)
             wrap_keys "$width" "⏎ audio" "␣ video" "t full" "v window" "x stop" "s search" "? help" "q quit"
-            wrap_keys "$width" "⇥ select" "a queue" "n/p next/prev" "←→ seek" "/ filter" "f period"
+            wrap_keys "$width" "⇥ select" "a queue" "n/p next/prev" "←→ seek" "/ filter" "f period" "o sort"
             ;;
     esac
 }
@@ -1157,6 +1187,7 @@ main() {
     mkdir -p "$YTPLAY_STATE/thumbs"
     state_set query "$query"
     state_set filter "$filter"
+    state_set sort date
     write_status_script
     write_video_filter
     if [ "$YTPLAY_FAST_START" = "1" ] && ! write_fast_start; then
@@ -1226,6 +1257,7 @@ main() {
         --bind="s:$SEARCH_MODE_ACTIONS" \
         --bind="/:$FILTER_MODE_ACTIONS" \
         --bind="f:execute-silent($Y _cycle)+transform-header($Y _header loading)+reload($Y _search)" \
+        --bind="o:execute-silent($Y _sort)+reload($Y _list)" \
         --bind="?:preview($Y _help)" \
         --bind="q:abort" \
         > /dev/null
@@ -1234,7 +1266,7 @@ main() {
 }
 
 case "$1" in
-    _search|_header|_preview|_help|_footer|_status|_queue|_ctl|_window|_space|_full|_resize|_start|_enter|_esc|_cycle|_arrow|_label|_settle)
+    _search|_list|_sort|_header|_preview|_help|_footer|_status|_queue|_ctl|_window|_space|_full|_resize|_start|_enter|_esc|_cycle|_arrow|_label|_settle)
         if [ -z "$YTPLAY_STATE" ] || [ ! -d "$YTPLAY_STATE" ]; then
             exit 1
         fi

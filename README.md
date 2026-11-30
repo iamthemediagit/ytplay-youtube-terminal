@@ -27,6 +27,7 @@ Most terminal YouTube tools make you pick a video, play it, and then start over.
 - **Video in a window** - When you want a separate window, one key opens mpv at the current position.
 - **Thumbnails in the preview pane** - Next to the title and description, on terminals with Kitty graphics.
 - **Playlists on the fly** - Tick several results with `Tab`, play them, add more to the queue later.
+- **Newest first** - Results are listed from the most recent to the oldest, with each video's age; `o` switches to YouTube's relevance order and back.
 - **Period filter** - All time, today, this week, this month, this year, using YouTube's own upload-date filter.
 - **Single-key shortcuts** - Navigation mode where letters are commands; `?` lists them all.
 - **Follows your theme** - No forced background, columns adapt to the terminal width.
@@ -88,6 +89,7 @@ The list is in navigation mode: every shortcut is a single key.
 | `s` | New YouTube search |
 | `/` | Filter the current results |
 | `f` | Cycle the period: all time, today, week, month, year |
+| `o` | Sort the results: newest first (default) or relevance |
 | `Esc` | Clear the filter and the selection |
 | `?` | Help |
 | `q` | Quit |
